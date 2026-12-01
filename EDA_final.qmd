@@ -5,7 +5,7 @@
 title: "Proximity to Reproductive Care and Maternal Mortality in Florida"
 subtitle: "PPOL 6805 / DSAN 6750: GIS for Spatial Data Science"
 author:
-  - name: Your Name
+  - name: Rhea Kumar
     affiliations:
       - name: Georgetown University
 date: last-modified
@@ -39,7 +39,6 @@ library(spatialreg) |> suppressPackageStartupMessages()
 florida_providers_df <- read_csv("florida_providers.csv")
 maternal_deaths_df <- read_csv("Maternal_Deaths_2024.csv")
 population_df <- read_csv("population.csv")
-population_df
 ```
 
 
@@ -73,7 +72,7 @@ ggplot(map_data) +
 counts_df
 ```
 
-Maternal mortality rate by county in FL
+Maternal mortality count by county in FL - 2024
 
 ```{r}
 # counting number of deaths  
@@ -99,7 +98,7 @@ Population by county FL
 ```{r}
 library(ggplot2)
 library(scales)
-map_data <- fl_counties %>%
+map_data <- fl_counties |>
   left_join(population_df, by = c("NAME" = "county"))
 map_data
 ggplot(map_data) +
@@ -117,7 +116,7 @@ creating master_sf object
 
 ```{r}
 
-fl_sf <- counties(state = "FL", cb = TRUE, class = "sf") %>%
+fl_sf <- counties(state = "FL", cb = TRUE, class = "sf") |>
   transmute(
     county = str_trim(str_to_title(NAME)),
     GEOID,
@@ -125,29 +124,29 @@ fl_sf <- counties(state = "FL", cb = TRUE, class = "sf") %>%
   )
 
 
-provider_clean <- florida_providers_df %>%
-  count(county, name = "provider_count") %>%
+provider_clean <- florida_providers_df |>
+  count(county, name = "provider_count") |>
   mutate(county = str_remove(str_trim(str_to_title(county)), " County$"))
 
 
-mortality_clean <- maternal_deaths_df %>%
+mortality_clean <- maternal_deaths_df |>
   transmute(
     county = str_remove(str_trim(str_to_title(County)), " County$"),
     Count = as.numeric(Count)
   )
 
 
-pop_clean <- population_df %>%
+pop_clean <- population_df |>
   transmute(
     county = str_remove(str_trim(str_to_title(county)), " County$"),
     population = as.numeric(population)
   )
 
 
-master_sf <- fl_sf %>%
-  left_join(provider_clean, by = "county") %>%
-  left_join(mortality_clean, by = "county") %>%
-  left_join(pop_clean, by = "county") %>%
+master_sf <- fl_sf |>
+  left_join(provider_clean, by = "county") |>
+  left_join(mortality_clean, by = "county") |>
+  left_join(pop_clean, by = "county") |>
   mutate(
     provider_count = replace_na(provider_count, 0)
   )
@@ -322,3 +321,39 @@ log(population)  0.26150630  0.05859352  4.4631 8.080e-06
 
 
 Within the subset of counties at least 25 km away from a reproductive care facility, distance to care (dist_km) did not have a statistically significant (p =0.438) relationship with maternal mortality counts.
+
+
+- COVID: Did access to reproductive care centers impact maternal mortality rates during the pandemic? 
+
+```{r}
+covid_cases_df <- read_csv("COVID19CasesYearly.csv")
+covid_cases_df
+
+
+covid_cases_df |>
+  filter(County == "Florida") |>
+  pivot_longer(
+    cols = -County,
+    names_to = "Year",
+    values_to = "Count",
+    names_transform = list(Year = as.numeric)
+  ) |>
+  ggplot(aes(x = Year, y = Count)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  scale_x_continuous(breaks = 2020:2026) +
+  scale_y_continuous(
+    limits = c(0, 5000000),              
+    breaks = seq(0, 5000000, by = 200000), 
+    labels = label_comma()
+  ) +
+  labs(
+    title = " Florida COVID-19 Cases (2020–2026)",
+    x = "Year",
+    y = "Count"
+  ) +
+  theme_minimal()
+
+```
+
+- Dobbes 
