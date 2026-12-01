@@ -1,0 +1,324 @@
+
+
+
+---
+title: "Proximity to Reproductive Care and Maternal Mortality in Florida"
+subtitle: "PPOL 6805 / DSAN 6750: GIS for Spatial Data Science"
+author:
+  - name: Your Name
+    affiliations:
+      - name: Georgetown University
+date: last-modified
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-location: right
+    theme: cosmo
+    code-fold: true
+    code-tools: true
+    df-print: paged
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+
+```{r}
+# loading files and packages
+library(tidyverse) |> suppressPackageStartupMessages()
+library(sf) |> suppressPackageStartupMessages()
+library(mapview) |> suppressPackageStartupMessages()
+library(spatstat) |> suppressPackageStartupMessages()
+library(tigris) |> suppressPackageStartupMessages()
+library(dplyr) |> suppressPackageStartupMessages()
+library(spdep) |> suppressPackageStartupMessages()
+library(spatialreg) |> suppressPackageStartupMessages()
+
+florida_providers_df <- read_csv("florida_providers.csv")
+maternal_deaths_df <- read_csv("Maternal_Deaths_2024.csv")
+population_df <- read_csv("population.csv")
+population_df
+```
+
+
+
+Inital Maps 
+
+Count of reproductive care providers by county in FL
+
+```{r}
+# counting number of providers 
+counts_df <- florida_providers_df |>
+  count(county, name = "n")
+
+
+# getting FL boundaries and saving as an sf object 
+fl_counties <- counties(state = "FL", cb = TRUE, class = "sf")
+fl_counties
+
+# joining counts to map shapes
+map_data <- fl_counties |>
+  left_join(counts_df, by = c("NAME" = "county"))
+
+
+# plotting choropleth map
+ggplot(map_data) +
+  geom_sf(aes(fill = n), color = "white", linewidth = 0.2) +
+  scale_fill_viridis_c(option = "plasma", na.value = "grey90", name = "Count") +
+  theme_void() +
+  labs(title = "Provider Count by County")
+
+counts_df
+```
+
+Maternal mortality rate by county in FL
+
+```{r}
+# counting number of deaths  
+counts_df <- maternal_deaths_df |>
+  count(Count, name = "n")
+counts_df
+
+# joining counts to map shapes
+map_data <- fl_counties |>
+  left_join(maternal_deaths_df, by = c("NAME" = "County"))
+
+# plotting choropleth map
+ggplot(map_data) +
+  geom_sf(aes(fill = Count), color = "white", linewidth = 0.2) +
+  scale_fill_viridis_c(option = "plasma", na.value = "grey90", name = "Count") +
+  theme_void() +
+  labs(title = "Maternal Mortality Counts by County - 2024")
+```
+
+
+Population by county FL
+
+```{r}
+library(ggplot2)
+library(scales)
+map_data <- fl_counties %>%
+  left_join(population_df, by = c("NAME" = "county"))
+map_data
+ggplot(map_data) +
+  geom_sf(aes(fill = population), color = "white", linewidth = 0.2) +
+  scale_fill_viridis_c(option = "plasma", na.value = "grey90", name = "Count", trans = "log10",labels = label_number(scale_cut = cut_short_scale()),) +
+  theme_void() +
+  labs(title = "Population by County")
+```
+
+first order questions: 
+
+Is there a relationship between proximity to a reproductive care facility and maternal mortality, controlling for population size?
+
+creating master_sf object 
+
+```{r}
+
+fl_sf <- counties(state = "FL", cb = TRUE, class = "sf") %>%
+  transmute(
+    county = str_trim(str_to_title(NAME)),
+    GEOID,
+    geometry
+  )
+
+
+provider_clean <- florida_providers_df %>%
+  count(county, name = "provider_count") %>%
+  mutate(county = str_remove(str_trim(str_to_title(county)), " County$"))
+
+
+mortality_clean <- maternal_deaths_df %>%
+  transmute(
+    county = str_remove(str_trim(str_to_title(County)), " County$"),
+    Count = as.numeric(Count)
+  )
+
+
+pop_clean <- population_df %>%
+  transmute(
+    county = str_remove(str_trim(str_to_title(county)), " County$"),
+    population = as.numeric(population)
+  )
+
+
+master_sf <- fl_sf %>%
+  left_join(provider_clean, by = "county") %>%
+  left_join(mortality_clean, by = "county") %>%
+  left_join(pop_clean, by = "county") %>%
+  mutate(
+    provider_count = replace_na(provider_count, 0)
+  )
+
+master_sf
+
+```
+
+spatial error models 
+
+- Is there a relationship between proximity to a reproductive care facility and maternal mortality, controlling for population size?
+
+```{r}
+
+set.seed(1)
+
+# calcuating distance to provider county 
+
+master_proj <- st_transform(master_sf, 3086)
+centroids <- st_centroid(master_proj)
+care_counties <- centroids |> filter(provider_count >= 1)
+care_counties
+
+
+nearest_idx <- st_nearest_feature(centroids, care_counties)
+master_proj$dist_km <- as.numeric(
+  st_distance(centroids, care_counties[nearest_idx, ], by_element = TRUE)
+) / 1000
+
+# calculates the straight-line distance (in kilometers) from the center of each Florida county to the # center of the nearest county that has at least one reproductive care provider
+
+# dropping NAs 
+model_sf <- master_proj |>
+  filter(!is.na(Count), !is.na(population), !is.na(dist_km))
+
+# queen contiguity neighbor weights
+nb <- poly2nb(model_sf, queen = TRUE)
+lw <- nb2listw(nb, style = "W", zero.policy = TRUE)
+```
+
+1. Maternal mortality and distance to reproductive care facility, controlling for population size. 
+```{r}
+# fitting the Spatial Error Model (SEM)
+sem_fit <- errorsarlm(
+  Count ~ dist_km + log(population),
+  data = model_sf,
+  listw = lw,
+  zero.policy = TRUE
+)
+
+summary(sem_fit)
+
+```
+
+Type: error 
+Coefficients: (asymptotic standard errors) 
+ Estimate Std. Error z value  Pr(>|z|)
+(Intercept)     -4.9391489  0.9897043 -4.9905 6.021e-07
+dist_km         -0.0017112  0.0022654 -0.7554      0.45
+log(population)  0.4854926  0.0797455  6.0880 1.143e-09
+
+Controlling for population size, distance to the nearest reproductive care facility (dist_km) does not have a statistically significant relationship with maternal mortality counts (p = 0.45).
+
+
+2. Testing for counties that are >= 50 km away from the nearest reporductive care facility 
+
+```{r}
+
+model_50_sf <- master_proj |>
+  filter(!is.na(Count), !is.na(population), !is.na(dist_km), dist_km >= 50)
+
+# Check how many counties remain in this subset
+nrow(model_50_sf) # 29 counties
+model_50_sf
+```
+
+
+```{r}
+ggplot() +
+  geom_sf(data = master_proj, fill = "grey92", color = "white", linewidth = 0.2) +
+
+  # only counties with dist_km >= 100
+  geom_sf(data = model_50_sf, aes(fill = Count), color = "black", linewidth = 0.3) +
+  scale_fill_viridis_c(option = "plasma", na.value = "grey80", name = "Deaths (2024)") +
+  theme_void() +
+  labs(
+    title = "Maternal Mortality Counts in Counties ≥ 50 km from Care",
+    subtitle = "Highlighted counties meet dist_km >= 50 (grey = < 100 km)"
+  )
+
+```
+
+
+
+```{r}
+nb_50 <- poly2nb(model_50_sf, queen = TRUE)
+lw_50 <- nb2listw(nb_50, style = "W", zero.policy = TRUE)
+
+sem_fit_50 <- errorsarlm(
+  Count ~ dist_km + log(population),
+  data = model_50_sf,
+  listw = lw_50,
+  zero.policy = TRUE
+)
+
+summary(sem_fit_50)
+
+```
+
+Coefficients: (asymptotic standard errors) 
+Estimate  Std. Error z value Pr(>|z|)
+(Intercept)     -0.21439205  0.46047234 -0.4656  0.64151
+dist_km          0.00208185  0.00081411  2.5572  0.01055
+log(population)  0.00946860  0.04500815  0.2104  0.83337
+
+
+Within the subset of counties at least 50 km away from a reproductive care facility, distance to care (dist_km) had a statistically significant (p =0.01055) relationship with maternal mortality counts.
+
+
+
+
+3. Testing for counties that are >= 25 km away from the nearest reporductive care facility 
+
+```{r}
+
+model_25_sf <- master_proj |>
+  filter(!is.na(Count), !is.na(population), !is.na(dist_km), dist_km >= 25)
+
+# Check how many counties remain in this subset
+nrow(model_25_sf) # 40 counties
+model_25_sf
+```
+
+
+```{r}
+ggplot() +
+  geom_sf(data = master_proj, fill = "grey92", color = "white", linewidth = 0.2) +
+
+  # only counties with dist_km >= 100
+  geom_sf(data = model_25_sf, aes(fill = Count), color = "black", linewidth = 0.3) +
+  scale_fill_viridis_c(option = "plasma", na.value = "grey80", name = "Deaths (2024)") +
+  theme_void() +
+  labs(
+    title = "Maternal Mortality Counts in Counties ≥ 50 km from Care",
+    subtitle = "Highlighted counties meet dist_km >= 50 (grey = < 100 km)"
+  )
+
+```
+
+
+
+```{r}
+nb_25 <- poly2nb(model_25_sf, queen = TRUE)
+lw_25 <- nb2listw(nb_25, style = "W", zero.policy = TRUE)
+
+sem_fit_25 <- errorsarlm(
+  Count ~ dist_km + log(population),
+  data = model_25_sf,
+  listw = lw_25,
+  zero.policy = TRUE
+)
+
+summary(sem_fit_25)
+
+```
+
+Coefficients: (asymptotic standard errors) 
+                   Estimate  Std. Error z value  Pr(>|z|)
+(Intercept)     -2.55251269  0.64168288 -3.9778 6.954e-05
+dist_km         -0.00096143  0.00123977 -0.7755     0.438
+log(population)  0.26150630  0.05859352  4.4631 8.080e-06
+
+
+Within the subset of counties at least 25 km away from a reproductive care facility, distance to care (dist_km) did not have a statistically significant (p =0.438) relationship with maternal mortality counts.
